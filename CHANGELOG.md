@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Security
+
+- A redirect to another origin (scheme, host or port) no longer carries the step's credentials:
+  `Authorization`, `Proxy-Authorization`, `Cookie` and every header set from a `Secret` (vault or
+  value) are dropped on the hop that leaves the step's origin. Android used to drop only
+  `Authorization` (the OkHttp default) and iOS dropped none, so a key sent with
+  `header('X-Api-Key', Secret::vault(...))` reached whatever host the server redirected to. A
+  same-origin redirect keeps every header. On iOS, when the step cannot be read back, a
+  cross-origin redirect is not followed.
+- Android no longer follows a redirect from HTTPS to plain HTTP; the step fails with the 3xx status,
+  as on iOS (push-in/pam-team#1228).
+
 ### Documentation
 
 - README: the PAM Native row of the requirements table says 1.53.0 to < 2.0.0, the range of

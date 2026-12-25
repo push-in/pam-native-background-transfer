@@ -10,6 +10,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.Headers
+import okhttp3.Interceptor
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -121,7 +122,12 @@ internal class TransferHttp(
                 }
             }.build()
         }
-        return Request.Builder().url(url).headers(headers.build()).method(step.method, body).build()
+        return Request.Builder()
+            .url(url)
+            .headers(headers.build())
+            .method(step.method, body)
+            .tag(RedirectGuard::class.java, RedirectGuard.forStep(url, step))
+            .build()
     }
 
     private fun read(step: StepSpec, response: Response, progress: (Long) -> Unit, cancelled: () -> Boolean): StepResult {
@@ -205,8 +211,24 @@ internal class TransferHttp(
                 .writeTimeout(120, TimeUnit.SECONDS)
                 .readTimeout(120, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
+                // An HTTPS step never continues over plain HTTP; the 3xx fails the step, as on iOS.
+                .followSslRedirects(false)
+                .addNetworkInterceptor(RedirectHeaders)
                 .build()
         }
+    }
+}
+
+/**
+ * Applies the request's [RedirectGuard] on every hop, redirects included: a hop
+ * that leaves the step's origin goes out without the step's credentials.
+ */
+internal object RedirectHeaders : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val drop = request.tag(RedirectGuard::class.java)?.headersToDrop(request.url.toString()).orEmpty()
+        if (drop.isEmpty()) return chain.proceed(request)
+        return chain.proceed(request.newBuilder().apply { drop.forEach(::removeHeader) }.build())
     }
 }
 

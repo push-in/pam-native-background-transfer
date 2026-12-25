@@ -903,8 +903,14 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        // Signed-URL hops keep working; downgrades to plain HTTP do not.
-        completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
+        let original = task.originalRequest?.url
+        let tag = TaskTag.parse(task.taskDescription)
+        queue.async {
+            completionHandler(TransferRedirects.follow(request, from: original) {
+                guard let tag, let step = (try? TransferFiles.readSpec(tag.id))?.steps[safe: tag.step] else { return nil }
+                return TransferRedirects.secretHeaders(of: step)
+            })
+        }
     }
 
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {

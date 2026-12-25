@@ -96,7 +96,7 @@ Request `PermissionKind::Notifications` on Android 13+ if you want the progress 
 
 Retries cover network errors and HTTP 408/425/429/5xx; other 4xx responses fail immediately with `statusCode` and `response` on the snapshot. Completed steps are checkpointed, so neither automatic nor manual retries repeat them. Mark a non-idempotent step with `->retryable(false)` to fail instead of repeating it automatically.
 
-URLs must be HTTPS (plain HTTP is accepted only for loopback test servers). Paths are PAM sandbox paths (`FileReference::$path`) and traversal is rejected natively. Transfer specs, step checkpoints and the secret vault are encrypted with AES-256-GCM (a non-exportable Android Keystore key; a device-only Keychain key on iOS) and are excluded from backups; snapshots never contain secrets.
+URLs must be HTTPS (plain HTTP is accepted only for loopback test servers), and redirects are never followed to plain HTTP. A redirect to another origin (scheme, host or port) is followed without `Authorization`, `Proxy-Authorization`, `Cookie` and every header set from a `Secret`, so a credential only reaches the host the step names; the rest of the request, body included, is sent as usual, which keeps signed-URL redirects working. Paths are PAM sandbox paths (`FileReference::$path`) and traversal is rejected natively. Transfer specs, step checkpoints and the secret vault are encrypted with AES-256-GCM (a non-exportable Android Keystore key; a device-only Keychain key on iOS) and are excluded from backups; snapshots never contain secrets.
 
 <a id="compatibility"></a>
 ## <picture><img src=".github/assets/icons/grid.svg" width="22" height="22" alt=""></picture> Compatibility
