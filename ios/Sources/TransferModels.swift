@@ -530,3 +530,46 @@ enum TransferUrls {
         }
     }
 }
+
+/// Keeps a step's credentials on the origin the app named. A redirect to another
+/// scheme, host or port drops the credential headers and every header whose value
+/// came from a `Secret`; URLSession does not promise to drop any of them itself.
+enum TransferRedirects {
+    static let credentialHeaders = ["Authorization", "Proxy-Authorization", "Cookie"]
+
+    /// `scheme://host:port`, lowercased, with the scheme's default port filled in.
+    static func origin(_ url: URL?) -> String? {
+        guard let url, let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
+        return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
+    }
+
+    static func secretHeaders(of step: StepSpec) -> [String] {
+        step.headers.filter { $0.secretVault != nil || $0.secretValue != nil }.map(\.name)
+    }
+
+    /// The origin a credential-carrying step ended on, when it is not the one it
+    /// started on; nil otherwise. Background sessions follow redirects without
+    /// calling the delegate (`willPerformHTTPRedirection` runs only for default and
+    /// ephemeral sessions), so `follow` cannot strip the headers there; the engine
+    /// fails such a step instead of passing it. A hop that leaves the origin and
+    /// comes back ends on the step's origin and is not seen.
+    static func escapedOrigin(of step: StepSpec, from original: URL?, to final: URL?) -> String? {
+        guard let from = origin(original), let to = origin(final), from != to else { return nil }
+        let credentials = Set(credentialHeaders.map { $0.lowercased() })
+        let carries = !secretHeaders(of: step).isEmpty || step.headers.contains { credentials.contains($0.name.lowercased()) }
+        return carries ? to : nil
+    }
+
+    /// The request to follow, or nil to stop at the 3xx. `secretHeaders` is read
+    /// only for a cross-origin hop; when it returns nil (the step cannot be read),
+    /// that hop is not followed.
+    static func follow(_ redirect: URLRequest, from original: URL?, secretHeaders: () -> [String]?) -> URLRequest? {
+        // Signed-URL hops keep working; downgrades to plain HTTP do not.
+        guard redirect.url?.scheme?.lowercased() == "https" else { return nil }
+        if let from = origin(original), from == origin(redirect.url) { return redirect }
+        guard let secrets = secretHeaders() else { return nil }
+        var stripped = redirect
+        for name in credentialHeaders + secrets { stripped.setValue(nil, forHTTPHeaderField: name) }
+        return stripped
+    }
+}

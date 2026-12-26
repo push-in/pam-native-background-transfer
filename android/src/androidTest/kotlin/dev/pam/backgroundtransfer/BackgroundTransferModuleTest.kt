@@ -266,6 +266,56 @@ class BackgroundTransferModuleTest {
     }
 
     @Test
+    fun aRedirectToAnotherHostDoesNotCarryTheStepSecrets() {
+        call("secretPut", mapOf("name" to WireValue.Text("api-key"), "value" to WireValue.Text("vault-key-1")))
+        write("bt-test/report.bin", 32_000)
+        // 127.0.0.1 and localhost are the same server but different origins.
+        val otherHost = server.url("/collect").toString()
+        responder = { request ->
+            when (request.path) {
+                "/upload" -> MockResponse().setResponseCode(307).setHeader("Location", otherHost)
+                "/moved" -> MockResponse().setResponseCode(308).setHeader("Location", url("/upload"))
+                "/collect" -> MockResponse().setResponseCode(201).setBody("""{"ok":true}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val headers = JSONArray()
+            .put(bearerVault())
+            .put(JSONObject().put("name", "X-Api-Key").put("secret", JSONObject().put("vault", "api-key")))
+            .put(JSONObject().put("name", "X-Signature").put("secret", JSONObject().put("value", "inline-secret")))
+            .put(JSONObject().put("name", "Cookie").put("value", "sid=1"))
+            .put(JSONObject().put("name", "X-Trace").put("value", "trace-{{transfer.id}}"))
+        val id = enqueue(
+            spec(
+                kind = 2,
+                steps = JSONArray().put(
+                    step(3, url("/moved"))
+                        .put("headers", headers)
+                        .put("body", JSONObject().put("type", "file").put("path", "bt-test/report.bin").put("mimeType", "application/octet-stream")),
+                ),
+            ),
+        )
+        val final = await(id)
+        assertEquals(final.toString(), 3L, final.int("state"))
+        val hops = synchronized(requests) { requests.map { it.path } }
+        assertEquals(listOf("/moved", "/upload", "/collect"), hops)
+        // Same origin (/moved -> /upload): everything the app set is still there.
+        val sameOrigin = requests.first { it.path == "/upload" }
+        assertEquals("Bearer vault-token-1", sameOrigin.getHeader("Authorization"))
+        assertEquals("vault-key-1", sameOrigin.getHeader("X-Api-Key"))
+        assertEquals("inline-secret", sameOrigin.getHeader("X-Signature"))
+        assertEquals("sid=1", sameOrigin.getHeader("Cookie"))
+        // Another origin (127.0.0.1 -> localhost): no credential, the rest and the body intact.
+        val crossOrigin = requests.first { it.path == "/collect" }
+        assertEquals("localhost:${server.port}", crossOrigin.getHeader("Host"))
+        listOf("Authorization", "X-Api-Key", "X-Signature", "Cookie").forEach { name ->
+            assertEquals(name, null, crossOrigin.getHeader(name))
+        }
+        assertEquals("trace-$id", crossOrigin.getHeader("X-Trace"))
+        assertEquals(32_000L, crossOrigin.bodySize)
+    }
+
+    @Test
     fun rejectsMissingFilesAndRemoteHttp() {
         val missing = spec(kind = 2, steps = JSONArray().put(step(2, url("/x")).put("body", JSONObject().put("type", "file").put("path", "bt-test/nope.bin").put("mimeType", "application/octet-stream"))))
         assertEquals(ModuleResultStatus.FAILURE, raw("enqueue", mapOf("spec" to WireValue.Text(missing.toString()))).first)

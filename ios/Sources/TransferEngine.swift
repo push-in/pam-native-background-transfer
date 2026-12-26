@@ -677,7 +677,12 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
         } ?? 0
     }
 
-    private func finishStep(_ tag: TaskTag, status: Int, body: String, error: Error?) {
+    /// `background`, `original` and `final` say where the task ran and which URL it
+    /// started and ended on; see `TransferRedirects.escapedOrigin`.
+    private func finishStep(
+        _ tag: TaskTag, status: Int, body: String, error: Error?,
+        background: Bool, original: URL?, final: URL?
+    ) {
         let id = tag.id
         inFlight[id] = nil
         guard let record = store.get(id) else {
@@ -690,8 +695,16 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
             return
         }
         let step = spec.steps[min(tag.step, spec.steps.count - 1)]
+        if let error, (error as? URLError)?.code == .cancelled, record.state == TransferStates.cancelled { return }
+        // Checked before the error path too: retrying would send the credentials there again.
+        if background, let escaped = TransferRedirects.escapedOrigin(of: step, from: original, to: final) {
+            fail(id, spec: spec, TransferFailure(
+                message: "Redirected to \(escaped) with the step's credentials; the iOS background session follows redirects without asking",
+                retryable: false, statusCode: status, body: body
+            ))
+            return
+        }
         if let error {
-            if (error as? URLError)?.code == .cancelled, record.state == TransferStates.cancelled { return }
             retryOrFail(id, spec: spec, index: tag.step, TransferFailure(message: error.localizedDescription, retryable: step.retryable))
             return
         }
@@ -892,7 +905,10 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
             if let directory = try? TransferPaths.workDirectory(tag.id) {
                 TransferRequestBuilder.cleanTemporaryBodies(in: directory)
             }
-            self.finishStep(tag, status: status, body: body, error: error)
+            self.finishStep(
+                tag, status: status, body: body, error: error,
+                background: background, original: task.originalRequest?.url, final: task.currentRequest?.url
+            )
         }
     }
 
@@ -903,8 +919,14 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        // Signed-URL hops keep working; downgrades to plain HTTP do not.
-        completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
+        let original = task.originalRequest?.url
+        let tag = TaskTag.parse(task.taskDescription)
+        queue.async {
+            completionHandler(TransferRedirects.follow(request, from: original) {
+                guard let tag, let step = (try? TransferFiles.readSpec(tag.id))?.steps[safe: tag.step] else { return nil }
+                return TransferRedirects.secretHeaders(of: step)
+            })
+        }
     }
 
     func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {

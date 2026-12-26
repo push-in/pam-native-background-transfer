@@ -1,5 +1,6 @@
 package dev.pam.backgroundtransfer
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -152,5 +153,31 @@ class TransferSpecTest {
         assertEquals("Envios", spec.resultChannelName())
         assertEquals("Resultados de envio", spec.copy(resultChannel = "Resultados de envio").resultChannelName())
         assertEquals("Transfers", spec.copy(channel = null).resultChannelName())
+    }
+
+    @Test
+    fun aRedirectToAnotherOriginDropsTheStepCredentials() {
+        val step = TransferSpec.parse(
+            spec.replace(
+                "\"headers\":[{\"name\":\"Authorization\",\"prefix\":\"Bearer \",\"secret\":{\"vault\":\"session\"}}]",
+                "\"headers\":[{\"name\":\"X-Api-Key\",\"secret\":{\"vault\":\"key\"}},{\"name\":\"X-Signature\",\"secret\":{\"value\":\"s\"}},{\"name\":\"X-Trace\",\"value\":\"t\"}]",
+            ),
+        ).steps[0]
+        val guard = RedirectGuard.forStep("https://API.example.test/media", step)
+        val credentials = setOf("Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Signature")
+        listOf("https://api.example.test/other", "https://api.example.test:443/x?y=1", "HTTPS://api.EXAMPLE.test/media").forEach { url ->
+            assertEquals(url, emptySet<String>(), guard.headersToDrop(url))
+        }
+        listOf("https://cdn.example.test/media", "https://api.example.test:8443/media", "http://api.example.test/media", "not a url").forEach { url ->
+            assertEquals(url, credentials, guard.headersToDrop(url))
+        }
+        assertEquals("http://127.0.0.1:80", TransferUrls.origin("http://127.0.0.1/x"))
+        assertEquals("http://[::1]:8080", TransferUrls.origin("http://[::1]:8080/x"))
+        assertEquals(setOf("Authorization", "Proxy-Authorization", "Cookie"), RedirectGuard.forStep("https://a.test/", TransferSpec.parse(spec).steps[1]).headersToDrop("https://b.test/"))
+        // OkHttp keeps `|`, `{` and `}` raw in the query, which java.net.URI rejects:
+        // the origin alone decides, so a same-origin hop keeps its headers.
+        val raw = "https://api.example.test/4?x=a|b&y={c}".toHttpUrl()
+        assertEquals(emptySet<String>(), guard.headersToDrop(raw))
+        assertEquals(credentials, guard.headersToDrop("https://cdn.example.test/4?x=a|b&y={c}".toHttpUrl()))
     }
 }

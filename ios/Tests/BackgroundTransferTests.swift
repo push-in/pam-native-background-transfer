@@ -239,4 +239,61 @@ final class BackgroundTransferTests: XCTestCase {
         XCTAssertEqual(item["key"] as? Int, 7)
         XCTAssertThrowsError(try TransferSpec.parse(#"{"version":1,"kind":3,"steps":[{"method":2,"url":"https://a.b/x","body":{"type":"json","value":{},"literal":["a..b"]}}]}"#))
     }
+
+    func testARedirectToAnotherOriginDropsTheStepCredentials() throws {
+        let spec = try TransferSpec.parse(#"""
+        {"version":1,"kind":2,"steps":[{"method":3,"url":"https://API.example.com/upload","headers":[
+          {"name":"Authorization","prefix":"Bearer ","secret":{"vault":"session"}},
+          {"name":"X-Api-Key","secret":{"vault":"key"}},
+          {"name":"X-Signature","secret":{"value":"s"}},
+          {"name":"X-Trace","value":"t"}]}]}
+        """#)
+        let secrets = TransferRedirects.secretHeaders(of: spec.steps[0])
+        XCTAssertEqual(secrets, ["Authorization", "X-Api-Key", "X-Signature"])
+        let original = URL(string: "https://API.example.com/upload")
+        func hop(_ url: String) -> URLRequest {
+            var request = URLRequest(url: URL(string: url)!)
+            for (name, value) in ["Authorization": "Bearer v", "X-Api-Key": "k", "X-Signature": "s", "Cookie": "sid=1", "Proxy-Authorization": "p", "X-Trace": "t"] {
+                request.setValue(value, forHTTPHeaderField: name)
+            }
+            return request
+        }
+        for url in ["https://api.example.com/other", "https://api.example.com:443/x?y=1"] {
+            var read = false
+            let followed = TransferRedirects.follow(hop(url), from: original) { read = true; return secrets }
+            XCTAssertEqual(followed, hop(url), url)
+            XCTAssertFalse(read, "same-origin hops do not read the spec")
+        }
+        for url in ["https://cdn.example.com/upload", "https://api.example.com:8443/upload"] {
+            let followed = try XCTUnwrap(TransferRedirects.follow(hop(url), from: original) { secrets }, url)
+            for name in ["Authorization", "X-Api-Key", "X-Signature", "Cookie", "Proxy-Authorization"] {
+                XCTAssertNil(followed.value(forHTTPHeaderField: name), "\(url) \(name)")
+            }
+            XCTAssertEqual(followed.value(forHTTPHeaderField: "X-Trace"), "t")
+            XCTAssertEqual(followed.url, URL(string: url))
+        }
+        XCTAssertNil(TransferRedirects.follow(hop("http://api.example.com/upload"), from: original) { secrets })
+        XCTAssertNil(TransferRedirects.follow(hop("https://cdn.example.com/upload"), from: original) { nil })
+        XCTAssertNotNil(TransferRedirects.follow(hop("https://cdn.example.com/upload"), from: nil) { secrets })
+    }
+
+    /// Background sessions follow redirects without the delegate, so a step with
+    /// credentials that ended on another origin is reported instead of passed.
+    func testACredentialStepThatEndedOnAnotherOriginIsReported() throws {
+        func step(_ headers: String) throws -> StepSpec {
+            try TransferSpec.parse(#"{"version":1,"kind":2,"steps":[{"method":3,"url":"https://api.example.com/upload","headers":["# + headers + #"]}]}"#).steps[0]
+        }
+        let original = URL(string: "https://API.example.com/upload")
+        let secret = try step(#"{"name":"X-Api-Key","secret":{"vault":"key"}}"#)
+        let plainAuthorization = try step(#"{"name":"authorization","value":"Basic eA=="}"#)
+        let noCredentials = try step(#"{"name":"X-Trace","value":"t"}"#)
+        for credentialStep in [secret, plainAuthorization] {
+            XCTAssertEqual(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: URL(string: "https://cdn.example.com/x?a=1")), "https://cdn.example.com:443")
+            XCTAssertEqual(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: URL(string: "https://api.example.com:8443/upload")), "https://api.example.com:8443")
+            XCTAssertNil(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: URL(string: "https://api.example.com:443/other")))
+            XCTAssertNil(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: original))
+            XCTAssertNil(TransferRedirects.escapedOrigin(of: credentialStep, from: nil, to: URL(string: "https://cdn.example.com/x")))
+        }
+        XCTAssertNil(TransferRedirects.escapedOrigin(of: noCredentials, from: original, to: URL(string: "https://cdn.example.com/x")))
+    }
 }
