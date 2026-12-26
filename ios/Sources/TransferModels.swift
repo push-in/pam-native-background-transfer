@@ -310,7 +310,8 @@ struct TransferSpec {
     }
 }
 
-/// Public, non-secret state of one transfer.
+/// Public state of one transfer. Its `Codable` form (the plain-text registry)
+/// leaves out `responseBody`, which `TransferStore` keeps sealed.
 struct TransferRecord: Codable, Equatable {
     static let maxResponseChars = 256 * 1024
 
@@ -330,6 +331,10 @@ struct TransferRecord: Codable, Equatable {
     var responseBody = ""
     var createdAt: Int64 = TransferRecord.now()
     var updatedAt: Int64 = TransferRecord.now()
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, state, stage, step, steps, transferred, total, attempt, message, tag, unique, statusCode, createdAt, updatedAt
+    }
 
     static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
 

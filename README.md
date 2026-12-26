@@ -105,6 +105,8 @@ Redirects and credentials (`Authorization`, `Proxy-Authorization`, `Cookie` and 
 
 Paths are PAM sandbox paths (`FileReference::$path`) and traversal is rejected natively. Transfer specs, step checkpoints and the secret vault are encrypted with AES-256-GCM (a non-exportable Android Keystore key; a device-only Keychain key on iOS) and are excluded from backups; snapshots never contain secrets.
 
+The response body of a finished transfer (`$snapshot->response->body`, up to 256 KiB) is kept the same way: encrypted in the transfer's working directory, outside backups, never in the plain-text transfer registry (`SharedPreferences` / `UserDefaults`). It stays on the device until `BackgroundTransfer::forget()` or `BackgroundTransfer::prune()` removes the transfer, so call `prune()` regularly, for example at app start. Records written by 0.5.0 and older are rewritten without the body the first time the plugin starts.
+
 <a id="compatibility"></a>
 ## <picture><img src=".github/assets/icons/grid.svg" width="22" height="22" alt=""></picture> Compatibility
 

@@ -240,6 +240,158 @@ final class BackgroundTransferTests: XCTestCase {
         XCTAssertThrowsError(try TransferSpec.parse(#"{"version":1,"kind":3,"steps":[{"method":2,"url":"https://a.b/x","body":{"type":"json","value":{},"literal":["a..b"]}}]}"#))
     }
 
+    // MARK: response body at rest (board #1240)
+
+    private final class MemoryResponses: ResponseBodies {
+        var bodies: [String: String] = [:]
+        var reads = 0
+        var writes = 0
+        var failWrites = false
+
+        func read(_ id: String) throws -> String? {
+            reads += 1
+            return bodies[id]
+        }
+
+        func write(_ id: String, _ body: String) throws {
+            if failWrites { throw TransferError("Keychain unavailable") }
+            writes += 1
+            bodies[id] = body
+        }
+
+        func delete(_ id: String) { bodies[id] = nil }
+    }
+
+    private static let leak = #"{"token":"LEAK-123"}"#
+
+    private func isolatedDefaults() -> UserDefaults {
+        let name = "bt-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
+    private func storedRecord(_ defaults: UserDefaults, _ id: String) -> String {
+        let data = defaults.dictionary(forKey: "dev.pam.background-transfer.v3")?[id] as? Data
+        return String(decoding: data ?? Data(), as: UTF8.self)
+    }
+
+    func testTheResponseBodyIsNeverWrittenToUserDefaults() {
+        let defaults = isolatedDefaults()
+        let responses = MemoryResponses()
+        let store = TransferStore(defaults: defaults, responses: responses)
+        store.put(TransferRecord(id: "transfer-0001", kind: 2))
+        store.update("transfer-0001") {
+            $0.state = TransferStates.succeeded
+            $0.statusCode = 201
+            $0.responseBody = Self.leak
+        }
+        let stored = storedRecord(defaults, "transfer-0001")
+        XCTAssertFalse(stored.contains("LEAK-123"), stored)
+        XCTAssertFalse(stored.contains("responseBody"), stored)
+        XCTAssertTrue(stored.contains("201"), stored)
+        XCTAssertEqual(responses.bodies["transfer-0001"], Self.leak)
+        XCTAssertEqual(store.get("transfer-0001")?.responseBody, Self.leak)
+        XCTAssertEqual(store.get("transfer-0001")?.json["responseBody"] as? String, Self.leak)
+    }
+
+    func testARestartedStoreReadsTheBodyOnlyWhenTheRecordIsAskedFor() {
+        let defaults = isolatedDefaults()
+        let responses = MemoryResponses()
+        let first = TransferStore(defaults: defaults, responses: responses)
+        first.put(TransferRecord(id: "transfer-0001", kind: 2, tag: "chat"))
+        first.update("transfer-0001") {
+            $0.state = TransferStates.failed
+            $0.responseBody = Self.leak
+        }
+        first.put(TransferRecord(id: "transfer-0002", kind: 2, tag: "chat"))
+        responses.reads = 0
+        let writes = responses.writes
+
+        let restarted = TransferStore(defaults: defaults, responses: responses)
+        XCTAssertEqual(responses.reads, 0)
+        XCTAssertEqual(Set(restarted.unfinishedIDs()), ["transfer-0002"])
+        XCTAssertEqual(restarted.finished(before: .max), ["transfer-0001"])
+        XCTAssertEqual(responses.reads, 0)
+        XCTAssertEqual(restarted.update("transfer-0001") { $0.message = "seen" }?.responseBody, Self.leak)
+        XCTAssertEqual(restarted.get("transfer-0001")?.responseBody, Self.leak)
+        XCTAssertEqual(responses.reads, 1)
+        XCTAssertEqual(responses.writes, writes)
+        let listed = Dictionary(uniqueKeysWithValues: restarted.all(tag: "chat").map { ($0.id, $0.responseBody) })
+        XCTAssertEqual(listed, ["transfer-0001": Self.leak, "transfer-0002": ""])
+    }
+
+    func testAPlainTextBodyFromAnOlderVersionMovesToTheSealedStore() throws {
+        let defaults = isolatedDefaults()
+        let responses = MemoryResponses()
+        // The 0.5.0 record: synthesized Codable with every property, the body included.
+        let legacy = try JSONSerialization.data(withJSONObject: [
+            "id": "transfer-0001", "kind": 2, "state": TransferStates.succeeded, "stage": TransferStages.done, "step": 1, "steps": 1,
+            "transferred": 0, "total": 0, "attempt": 0, "message": "", "statusCode": 200, "responseBody": Self.leak,
+            "createdAt": 1, "updatedAt": 1,
+        ] as [String: Any])
+        defaults.set(["transfer-0001": legacy], forKey: "dev.pam.background-transfer.v3")
+        XCTAssertTrue(storedRecord(defaults, "transfer-0001").contains("LEAK-123"))
+
+        let store = TransferStore(defaults: defaults, responses: responses)
+        XCTAssertFalse(storedRecord(defaults, "transfer-0001").contains("LEAK-123"))
+        XCTAssertEqual(responses.bodies["transfer-0001"], Self.leak)
+        XCTAssertEqual(store.get("transfer-0001")?.responseBody, Self.leak)
+        XCTAssertEqual(store.get("transfer-0001")?.statusCode, 200)
+    }
+
+    func testProgressKeepsTheBodyRetryClearsItAndRemoveDeletesIt() {
+        let responses = MemoryResponses()
+        let store = TransferStore(defaults: isolatedDefaults(), responses: responses)
+        store.put(TransferRecord(id: "transfer-0001", kind: 2))
+        store.update("transfer-0001") {
+            $0.state = TransferStates.retrying
+            $0.responseBody = Self.leak
+        }
+        let writes = responses.writes
+        store.update("transfer-0001") { $0.state = TransferStates.running }
+        store.progress("transfer-0001", transferred: 10, total: 100)
+        XCTAssertEqual(responses.writes, writes)
+        store.update("transfer-0001") {
+            $0.state = TransferStates.queued
+            $0.responseBody = ""
+        }
+        XCTAssertNil(responses.bodies["transfer-0001"])
+        store.update("transfer-0001") { $0.responseBody = Self.leak }
+        store.remove("transfer-0001")
+        XCTAssertNil(responses.bodies["transfer-0001"])
+        XCTAssertNil(store.get("transfer-0001"))
+    }
+
+    func testABodyThatCannotBeSealedStaysInMemoryOnly() {
+        let defaults = isolatedDefaults()
+        let responses = MemoryResponses()
+        responses.failWrites = true
+        let store = TransferStore(defaults: defaults, responses: responses)
+        store.put(TransferRecord(id: "transfer-0001", kind: 2))
+        store.update("transfer-0001") { $0.responseBody = Self.leak }
+        XCTAssertFalse(storedRecord(defaults, "transfer-0001").contains("LEAK-123"))
+        XCTAssertEqual(store.get("transfer-0001")?.responseBody, Self.leak)
+    }
+
+    func testTheSealedResponseFileIsNotPlainTextAndSurvivesTheSuccessCleanup() throws {
+        let id = "resp-\(UUID().uuidString.prefix(8))"
+        defer { TransferFiles.delete(id) }
+        try TransferFiles.writeSpec(id, "{}")
+        let responses = TransferFiles.Responses()
+        try responses.write(id, Self.leak)
+        let file = try TransferPaths.workDirectory(id).appendingPathComponent("response.enc")
+        XCTAssertFalse(String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("LEAK-123"))
+        TransferFiles.deletePayload(id)
+        XCTAssertFalse(TransferFiles.hasSpec(id))
+        XCTAssertEqual(try responses.read(id), Self.leak)
+        XCTAssertEqual(try TransferPaths.workDirectory(id).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        responses.delete(id)
+        XCTAssertNil(try responses.read(id))
+        XCTAssertNil(try TransferFiles.Responses().read("no-such-transfer"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: TransferPaths.workRoot.appendingPathComponent("no-such-transfer").path))
+    }
+
     func testARedirectToAnotherOriginDropsTheStepCredentials() throws {
         let spec = try TransferSpec.parse(#"""
         {"version":1,"kind":2,"steps":[{"method":3,"url":"https://API.example.com/upload","headers":[

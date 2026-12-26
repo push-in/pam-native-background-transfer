@@ -4,6 +4,12 @@
 
 ### Security
 
+- The response body of a transfer's last step (up to 256 KiB) was saved in clear text in the transfer
+  registry: `UserDefaults` on iOS, which iCloud and computer backups include, and `SharedPreferences` on
+  Android. It is now encrypted with the same key as specs and checkpoints, in the transfer's working
+  directory outside backups, and deleted by `forget()` and `prune()`. Records saved by 0.5.0 and older are
+  rewritten without the body the first time the plugin starts, and bodies are read only when a transfer
+  is asked for (push-in/pam-team#1240).
 - A redirect to another origin (scheme, host or port) no longer carries the step's credentials:
   `Authorization`, `Proxy-Authorization`, `Cookie` and every header set from a `Secret` (vault or
   value) are dropped on the hop that leaves the step's origin. Android used to drop only

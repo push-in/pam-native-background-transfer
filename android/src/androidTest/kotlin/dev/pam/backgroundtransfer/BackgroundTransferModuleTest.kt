@@ -109,7 +109,7 @@ class BackgroundTransferModuleTest {
         assertTrue(upload.bodySize > file.length())
         val message = JSONObject(requests.first { it.path == "/messages" }.body.readUtf8())
         assertEquals(42, message.get("media"))
-        assertFalse("encrypted payload removed after success", TransferPaths.workDirectory(context, id).exists())
+        assertEquals("only the encrypted response body is kept after success", listOf("response.enc"), TransferPaths.workDirectory(context, id).list().orEmpty().toList())
     }
 
     @Test
@@ -263,6 +263,26 @@ class BackgroundTransferModuleTest {
         assertTrue((0 until listed.length()).any { listed.getJSONObject(it).getString("identifier") == first })
         assertTrue(call("prune", mapOf("olderThanDays" to WireValue.Integer(0))).int("removed") >= 1)
         assertEquals(ModuleResultStatus.FAILURE, raw("status", mapOf("identifier" to WireValue.Text(first))).first)
+    }
+
+    @Test
+    fun theLastResponseBodyIsEncryptedAndOutOfTheRegistry() {
+        responder = { MockResponse().setResponseCode(201).setBody("""{"token":"LEAK-123"}""") }
+        val id = enqueue(spec(kind = 3, steps = JSONArray().put(step(2, url("/complete")))))
+        val final = await(id)
+        assertEquals(final.toString(), 3L, final.int("state"))
+        assertEquals("""{"token":"LEAK-123"}""", final.text("responseBody"))
+        val prefs = File(context.applicationInfo.dataDir, "shared_prefs").listFiles().orEmpty().joinToString { it.readText() }
+        assertFalse("response body in shared_prefs", prefs.contains("LEAK-123"))
+        val sealed = File(TransferPaths.workDirectory(context, id), "response.enc")
+        assertTrue(sealed.isFile)
+        assertFalse(sealed.readText().contains("LEAK-123"))
+        assertTrue(sealed.path.startsWith(context.noBackupFilesDir.path))
+        val listed = JSONArray(call("list", emptyMap()).text("transfers"))
+        val record = (0 until listed.length()).map { listed.getJSONObject(it) }.first { it.getString("identifier") == id }
+        assertEquals("""{"token":"LEAK-123"}""", record.getString("responseBody"))
+        call("forget", mapOf("identifier" to WireValue.Text(id)))
+        assertFalse(TransferPaths.workDirectory(context, id).exists())
     }
 
     @Test

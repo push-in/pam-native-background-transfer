@@ -4,173 +4,6 @@ import PamNative
 import UIKit
 import UserNotifications
 
-/// Persistent registry of public transfer records with live listeners.
-/// Progress is published at most every 200 ms and persisted at most once per
-/// second; lifecycle changes are always persisted and published.
-final class TransferStore: @unchecked Sendable {
-    static let shared = TransferStore()
-    private let key = "dev.pam.background-transfer.v3"
-    private let lock = NSLock()
-    private var records: [String: TransferRecord] = [:]
-    private var listeners: [String: [UUID: (TransferRecord) -> Void]] = [:]
-    private var lastPublished: [String: TimeInterval] = [:]
-    private var lastPersisted: [String: TimeInterval] = [:]
-
-    init() {
-        for (id, value) in UserDefaults.standard.dictionary(forKey: key) ?? [:] {
-            if let data = value as? Data, let record = try? JSONDecoder().decode(TransferRecord.self, from: data) {
-                records[id] = record
-            }
-        }
-    }
-
-    func get(_ id: String) -> TransferRecord? {
-        lock.lock()
-        defer { lock.unlock() }
-        return records[id]
-    }
-
-    func all(tag: String? = nil) -> [TransferRecord] {
-        lock.lock()
-        defer { lock.unlock() }
-        return records.values.filter { tag == nil || $0.tag == tag }.sorted { $0.createdAt > $1.createdAt }
-    }
-
-    func findUnfinished(unique: String) -> TransferRecord? {
-        all().first { $0.unique == unique && !TransferStates.finished($0.state) }
-    }
-
-    func put(_ record: TransferRecord) {
-        lock.lock()
-        records[record.id] = record
-        lock.unlock()
-        persist(record)
-        publish(record)
-    }
-
-    @discardableResult
-    func update(_ id: String, _ change: (inout TransferRecord) -> Void) -> TransferRecord? {
-        lock.lock()
-        guard var record = records[id] else {
-            lock.unlock()
-            return nil
-        }
-        change(&record)
-        record.updatedAt = TransferRecord.now()
-        records[id] = record
-        lock.unlock()
-        persist(record)
-        publish(record)
-        return record
-    }
-
-    func progress(_ id: String, transferred: Int64, total: Int64) {
-        lock.lock()
-        guard var record = records[id], !TransferStates.finished(record.state) else {
-            lock.unlock()
-            return
-        }
-        record.transferred = transferred
-        record.total = total
-        record.updatedAt = TransferRecord.now()
-        records[id] = record
-        let now = Date().timeIntervalSince1970
-        let shouldPersist = now - (lastPersisted[id] ?? 0) >= 1
-        let shouldPublish = now - (lastPublished[id] ?? 0) >= 0.2 || (total > 0 && transferred >= total)
-        if shouldPersist { lastPersisted[id] = now }
-        lock.unlock()
-        if shouldPersist { persist(record) }
-        if shouldPublish { publish(record) }
-    }
-
-    func remove(_ id: String) {
-        lock.lock()
-        records[id] = nil
-        lastPersisted[id] = nil
-        lastPublished[id] = nil
-        var stored = UserDefaults.standard.dictionary(forKey: key) ?? [:]
-        stored[id] = nil
-        UserDefaults.standard.set(stored, forKey: key)
-        lock.unlock()
-    }
-
-    func observe(_ id: String, _ listener: @escaping (TransferRecord) -> Void) -> () -> Void {
-        let token = UUID()
-        lock.lock()
-        listeners[id, default: [:]][token] = listener
-        lock.unlock()
-        return { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.listeners[id]?[token] = nil
-            self.lock.unlock()
-        }
-    }
-
-    private func persist(_ record: TransferRecord) {
-        guard let data = try? JSONEncoder().encode(record) else { return }
-        lock.lock()
-        var stored = UserDefaults.standard.dictionary(forKey: key) ?? [:]
-        stored[record.id] = data
-        UserDefaults.standard.set(stored, forKey: key)
-        lock.unlock()
-    }
-
-    private func publish(_ record: TransferRecord) {
-        lock.lock()
-        lastPublished[record.id] = Date().timeIntervalSince1970
-        let targets = Array((listeners[record.id] ?? [:]).values)
-        lock.unlock()
-        targets.forEach { $0(record) }
-    }
-}
-
-/// Encrypted spec and checkpoint files of one transfer.
-enum TransferFiles {
-    static func writeSpec(_ id: String, _ json: String) throws {
-        try TransferCrypto.writeFile(TransferPaths.workDirectory(id).appendingPathComponent("spec.enc"), json)
-    }
-
-    static func readSpec(_ id: String) throws -> TransferSpec {
-        try TransferSpec.parse(TransferCrypto.readFile(TransferPaths.workDirectory(id).appendingPathComponent("spec.enc")))
-    }
-
-    static func hasSpec(_ id: String) -> Bool {
-        (try? TransferPaths.workDirectory(id).appendingPathComponent("spec.enc")).map {
-            FileManager.default.fileExists(atPath: $0.path)
-        } ?? false
-    }
-
-    static func writeProgress(_ id: String, _ progress: TransferProgress) throws {
-        let json = String(decoding: try JSONEncoder().encode(progress), as: UTF8.self)
-        try TransferCrypto.writeFile(TransferPaths.workDirectory(id).appendingPathComponent("progress.enc"), json)
-    }
-
-    static func readProgress(_ id: String) -> TransferProgress {
-        guard let file = try? TransferPaths.workDirectory(id).appendingPathComponent("progress.enc"),
-              let json = try? TransferCrypto.readFile(file),
-              let progress = try? JSONDecoder().decode(TransferProgress.self, from: Data(json.utf8)) else {
-            return TransferProgress()
-        }
-        return progress
-    }
-
-    static func delete(_ id: String) {
-        if let directory = try? TransferPaths.workDirectory(id) {
-            try? FileManager.default.removeItem(at: directory)
-        }
-    }
-
-    /// Deletes working directories of transfers that no longer have a record.
-    static func deleteOrphans(known: Set<String>) {
-        let root = TransferPaths.workRoot
-        let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        for entry in entries where !known.contains(entry.lastPathComponent) {
-            try? FileManager.default.removeItem(at: entry)
-        }
-    }
-}
-
 /// Optional bridge to `pushinbr/pam-native-media` 0.4+ on iOS: the media
 /// plugin exposes the Objective-C class `PamMediaTranscoding` with
 /// `+transcode:` taking/returning a dictionary, so apps that only upload do
@@ -309,8 +142,8 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
                 self.queue.async {
                     guard !listed else { return }
                     listed = true
-                    for record in self.store.all() where !TransferStates.finished(record.state) && !active.contains(record.id) {
-                        self.start(record.id)
+                    for id in self.store.unfinishedIDs() where !active.contains(id) {
+                        self.start(id)
                     }
                 }
             }
@@ -319,8 +152,8 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
                 guard !listed else { return }
                 listed = true
                 self.backgroundUnavailable("the background session did not answer")
-                for record in self.store.all() where !TransferStates.finished(record.state) {
-                    self.start(record.id)
+                for id in self.store.unfinishedIDs() {
+                    self.start(id)
                 }
             }
         }
@@ -394,13 +227,13 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
 
     func prune(olderThanDays days: Int64) -> Int {
         let cutoff = TransferRecord.now() - min(max(days, 0), 3_650) * 86_400_000
-        let removed = store.all().filter { TransferStates.finished($0.state) && $0.updatedAt <= cutoff }
-        for record in removed {
-            TransferFiles.delete(record.id)
-            store.remove(record.id)
+        let removed = store.finished(before: cutoff)
+        for id in removed {
+            TransferFiles.delete(id)
+            store.remove(id)
         }
         // Working directories without a record (forgotten while a task was stopping, or left by an older version).
-        TransferFiles.deleteOrphans(known: Set(store.all().map(\.id)))
+        TransferFiles.deleteOrphans(known: store.ids())
         return removed.count
     }
 
@@ -769,7 +602,7 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
             $0.message = ""
         }
         if let notification = spec.notification { notify(id, notification, success: true) }
-        TransferFiles.delete(id)
+        TransferFiles.deletePayload(id)
         stepBase[id] = nil
         stepTotals[id] = nil
     }
@@ -933,9 +766,9 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
         guard session === self.session else { return }
         queue.async {
             self.backgroundUnavailable("the background session was invalidated: \(error?.localizedDescription ?? "no error")")
-            for record in self.store.all() where !TransferStates.finished(record.state) {
-                if let task = self.inFlight[record.id], self.foregroundTasks.contains(ObjectIdentifier(task)) { continue }
-                self.reroute(record.id)
+            for id in self.store.unfinishedIDs() {
+                if let task = self.inFlight[id], self.foregroundTasks.contains(ObjectIdentifier(task)) { continue }
+                self.reroute(id)
             }
         }
     }
