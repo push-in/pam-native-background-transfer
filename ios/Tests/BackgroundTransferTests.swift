@@ -276,4 +276,24 @@ final class BackgroundTransferTests: XCTestCase {
         XCTAssertNil(TransferRedirects.follow(hop("https://cdn.example.com/upload"), from: original) { nil })
         XCTAssertNotNil(TransferRedirects.follow(hop("https://cdn.example.com/upload"), from: nil) { secrets })
     }
+
+    /// Background sessions follow redirects without the delegate, so a step with
+    /// credentials that ended on another origin is reported instead of passed.
+    func testACredentialStepThatEndedOnAnotherOriginIsReported() throws {
+        func step(_ headers: String) throws -> StepSpec {
+            try TransferSpec.parse(#"{"version":1,"kind":2,"steps":[{"method":3,"url":"https://api.example.com/upload","headers":["# + headers + #"]}]}"#).steps[0]
+        }
+        let original = URL(string: "https://API.example.com/upload")
+        let secret = try step(#"{"name":"X-Api-Key","secret":{"vault":"key"}}"#)
+        let plainAuthorization = try step(#"{"name":"authorization","value":"Basic eA=="}"#)
+        let noCredentials = try step(#"{"name":"X-Trace","value":"t"}"#)
+        for credentialStep in [secret, plainAuthorization] {
+            XCTAssertEqual(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: URL(string: "https://cdn.example.com/x?a=1")), "https://cdn.example.com:443")
+            XCTAssertEqual(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: URL(string: "https://api.example.com:8443/upload")), "https://api.example.com:8443")
+            XCTAssertNil(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: URL(string: "https://api.example.com:443/other")))
+            XCTAssertNil(TransferRedirects.escapedOrigin(of: credentialStep, from: original, to: original))
+            XCTAssertNil(TransferRedirects.escapedOrigin(of: credentialStep, from: nil, to: URL(string: "https://cdn.example.com/x")))
+        }
+        XCTAssertNil(TransferRedirects.escapedOrigin(of: noCredentials, from: original, to: URL(string: "https://cdn.example.com/x")))
+    }
 }

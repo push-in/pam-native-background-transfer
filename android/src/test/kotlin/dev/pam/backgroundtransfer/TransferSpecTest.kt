@@ -1,5 +1,6 @@
 package dev.pam.backgroundtransfer
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -173,5 +174,10 @@ class TransferSpecTest {
         assertEquals("http://127.0.0.1:80", TransferUrls.origin("http://127.0.0.1/x"))
         assertEquals("http://[::1]:8080", TransferUrls.origin("http://[::1]:8080/x"))
         assertEquals(setOf("Authorization", "Proxy-Authorization", "Cookie"), RedirectGuard.forStep("https://a.test/", TransferSpec.parse(spec).steps[1]).headersToDrop("https://b.test/"))
+        // OkHttp keeps `|`, `{` and `}` raw in the query, which java.net.URI rejects:
+        // the origin alone decides, so a same-origin hop keeps its headers.
+        val raw = "https://api.example.test/4?x=a|b&y={c}".toHttpUrl()
+        assertEquals(emptySet<String>(), guard.headersToDrop(raw))
+        assertEquals(credentials, guard.headersToDrop("https://cdn.example.test/4?x=a|b&y={c}".toHttpUrl()))
     }
 }

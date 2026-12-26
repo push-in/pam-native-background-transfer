@@ -9,8 +9,13 @@
   value) are dropped on the hop that leaves the step's origin. Android used to drop only
   `Authorization` (the OkHttp default) and iOS dropped none, so a key sent with
   `header('X-Api-Key', Secret::vault(...))` reached whatever host the server redirected to. A
-  same-origin redirect keeps every header. On iOS, when the step cannot be read back, a
-  cross-origin redirect is not followed.
+  same-origin redirect keeps every header. On iOS this applies to the in-app fallback session;
+  when the step cannot be read back, a cross-origin redirect is not followed.
+- iOS background session: URLSession follows redirects there without asking the app, so the
+  headers cannot be stripped. A step with credentials that ends on another origin now fails with
+  `Redirected to https://host:port with the step's credentials…` and is not retried, instead of
+  passing silently. The redirected request has already gone out by then; the README says how to
+  keep credentials off redirecting endpoints (signed-URL pattern).
 - Android no longer follows a redirect from HTTPS to plain HTTP; the step fails with the 3xx status,
   as on iOS (push-in/pam-team#1228).
 

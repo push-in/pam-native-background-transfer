@@ -226,7 +226,7 @@ internal class TransferHttp(
 internal object RedirectHeaders : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        val drop = request.tag(RedirectGuard::class.java)?.headersToDrop(request.url.toString()).orEmpty()
+        val drop = request.tag(RedirectGuard::class.java)?.headersToDrop(request.url).orEmpty()
         if (drop.isEmpty()) return chain.proceed(request)
         return chain.proceed(request.newBuilder().apply { drop.forEach(::removeHeader) }.build())
     }

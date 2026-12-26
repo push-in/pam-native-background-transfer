@@ -3,6 +3,7 @@ package dev.pam.backgroundtransfer
 import android.content.Context
 import java.io.File
 import java.net.URI
+import okhttp3.HttpUrl
 
 /** Resolves PAM sandbox paths (the `FileReference` space rooted at `filesDir/pam-files`). */
 internal object TransferPaths {
@@ -68,6 +69,12 @@ internal data class RedirectGuard(private val origin: String?, private val secre
     /** Headers that must not reach [url]; empty while the request stays on the step's origin. */
     fun headersToDrop(url: String): Set<String> =
         if (origin != null && TransferUrls.origin(url) == origin) emptySet() else CREDENTIAL_HEADERS + secretHeaders
+
+    /**
+     * Same as the `String` overload for an OkHttp URL. Only the origin is compared:
+     * OkHttp keeps query characters such as `|` and `{` raw, which [URI] rejects.
+     */
+    fun headersToDrop(url: HttpUrl): Set<String> = headersToDrop(url.resolve("/")!!.toString())
 
     companion object {
         val CREDENTIAL_HEADERS = setOf("Authorization", "Proxy-Authorization", "Cookie")
