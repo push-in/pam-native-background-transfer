@@ -149,13 +149,13 @@ class BackgroundTransferModule(context: Context) : NativeModule, AutoCloseable {
 
     private fun prune(days: Long): Map<String, WireValue> {
         val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days.coerceIn(0, 3650))
-        val removed = store.all().filter { TransferStates.finished(it.state) && it.updatedAt <= cutoff }
-        removed.forEach { record ->
-            TransferFiles.delete(context, record.id)
-            store.remove(record.id)
+        val removed = store.finishedBefore(cutoff)
+        removed.forEach { id ->
+            TransferFiles.delete(context, id)
+            store.remove(id)
         }
         // Working directories without a record (forgotten while a worker was stopping, or left by an older version).
-        TransferFiles.orphans(context, store.all().mapTo(mutableSetOf()) { it.id }).forEach { it.deleteRecursively() }
+        TransferFiles.orphans(context, store.ids()).forEach { it.deleteRecursively() }
         WorkManager.getInstance(context).pruneWork()
         return mapOf("removed" to WireValue.Integer(removed.size.toLong()))
     }

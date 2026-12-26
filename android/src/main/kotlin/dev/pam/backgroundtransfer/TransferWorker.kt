@@ -66,7 +66,7 @@ class TransferWorker(context: Context, parameters: WorkerParameters) : Coroutine
                 )
             }
             spec.notification?.let { TransferNotifications.result(applicationContext, id, it, true) }
-            TransferFiles.delete(applicationContext, id)
+            TransferFiles.deletePayload(applicationContext, id)
             Result.success()
         } catch (error: CancellationException) {
             if (store.get(id) == null) TransferFiles.delete(applicationContext, id)

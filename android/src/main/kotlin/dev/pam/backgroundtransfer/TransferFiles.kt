@@ -29,6 +29,29 @@ internal object TransferFiles {
         TransferPaths.workDirectory(context, id).deleteRecursively()
     }
 
+    /** After a success: drops the spec, checkpoint and transcodes, keeps the response body. */
+    fun deletePayload(context: Context, id: String) {
+        TransferPaths.workDirectory(context, id).listFiles().orEmpty().filter { it.name != RESPONSE }.forEach { it.deleteRecursively() }
+    }
+
+    /** The last response body of each transfer, encrypted next to its payload until `forget()`/`prune()`. */
+    fun responses(context: Context): ResponseBodies {
+        val app = context.applicationContext
+        return object : ResponseBodies {
+            override fun read(id: String): String? = response(app, id).takeIf { it.isFile }?.let(TransferCrypto::readFile)
+
+            override fun write(id: String, body: String) = TransferCrypto.writeFile(response(app, id), body)
+
+            override fun delete(id: String) {
+                response(app, id).delete()
+            }
+        }
+    }
+
+    private fun response(context: Context, id: String) = File(TransferPaths.workDirectory(context, id), RESPONSE)
+
+    private const val RESPONSE = "response.enc"
+
     /** Working directories of transfers that no longer have a record. */
     fun orphans(context: Context, known: Set<String>): List<File> =
         TransferPaths.workRoot(context).listFiles().orEmpty().filter { it.isDirectory && it.name !in known }
