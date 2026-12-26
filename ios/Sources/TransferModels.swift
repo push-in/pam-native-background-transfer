@@ -565,6 +565,14 @@ enum TransferRedirects {
         return carries ? to : nil
     }
 
+    /// Whether a download task's body may be kept: moved to `saveTo`, or read as the
+    /// step's response. Not when a background session carried the step's credentials
+    /// to another origin (`escapedOrigin`): `finishStep` fails that step, and the file
+    /// already at `saveTo` must not be replaced by what the other origin sent.
+    static func keepsDownload(of step: StepSpec, background: Bool, from original: URL?, to final: URL?) -> Bool {
+        !background || escapedOrigin(of: step, from: original, to: final) == nil
+    }
+
     /// The request to follow, or nil to stop at the 3xx. `secretHeaders` is read
     /// only for a cross-origin hop; when it returns nil (the step cannot be read),
     /// that hop is not followed.

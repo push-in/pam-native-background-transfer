@@ -682,8 +682,14 @@ final class TransferEngine: NSObject, URLSessionDataDelegate, URLSessionDownload
         guard let tag = TaskTag.parse(downloadTask.taskDescription) else { return }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         var body = ""
-        let saveTo = (try? TransferFiles.readSpec(tag.id))?.steps[safe: tag.step]?.saveTo
-        if let saveTo, (200..<300).contains(status) {
+        let step = (try? TransferFiles.readSpec(tag.id))?.steps[safe: tag.step]
+        if let step, !TransferRedirects.keepsDownload(
+            of: step, background: session === self.session,
+            from: downloadTask.originalRequest?.url, to: downloadTask.currentRequest?.url
+        ) {
+            // Off-origin with the step's credentials: finishStep fails the step, so the
+            // body stays empty and saveTo (and its .part) keep what they had.
+        } else if let saveTo = step?.saveTo, (200..<300).contains(status) {
             do {
                 let output = try TransferPaths.resolve(saveTo, mustExist: false)
                 try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)

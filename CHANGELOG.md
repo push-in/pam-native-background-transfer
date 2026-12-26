@@ -24,6 +24,10 @@
   keep credentials off redirecting endpoints (signed-URL pattern).
 - Android no longer follows a redirect from HTTPS to plain HTTP; the step fails with the 3xx status,
   as on iOS (push-in/pam-team#1228).
+- iOS background session: a download step with credentials that a redirect took to another origin
+  no longer writes that origin's body to `saveTo`. The step fails as above, and the file already at
+  `saveTo` stays as it was; before, it was replaced by whatever the other origin sent
+  (push-in/pam-team#1250).
 
 ### Documentation
 

@@ -448,4 +448,28 @@ final class BackgroundTransferTests: XCTestCase {
         }
         XCTAssertNil(TransferRedirects.escapedOrigin(of: noCredentials, from: original, to: URL(string: "https://cdn.example.com/x")))
     }
+
+    /// A download that a background redirect took off-origin with the step's
+    /// credentials is not saved: the file already at `saveTo` stays as it was.
+    func testADownloadThatEndedOnAnotherOriginWithCredentialsIsNotSaved() throws {
+        func step(_ headers: String) throws -> StepSpec {
+            try TransferSpec.parse(#"{"version":1,"kind":1,"steps":[{"method":1,"url":"https://api.example.com/file","saveTo":"files/report.pdf","headers":["# + headers + #"]}]}"#).steps[0]
+        }
+        let original = URL(string: "https://api.example.com/file")
+        let elsewhere = URL(string: "https://cdn.example.com/signed?sig=1")
+        let samePlace = URL(string: "https://api.example.com/file?v=2")
+        let secret = try step(#"{"name":"X-Api-Key","secret":{"vault":"key"}}"#)
+        let cookie = try step(#"{"name":"Cookie","value":"s=1"}"#)
+        let noCredentials = try step(#"{"name":"X-Trace","value":"t"}"#)
+        for credentialStep in [secret, cookie] {
+            XCTAssertEqual(credentialStep.saveTo, "files/report.pdf")
+            XCTAssertFalse(TransferRedirects.keepsDownload(of: credentialStep, background: true, from: original, to: elsewhere))
+            XCTAssertTrue(TransferRedirects.keepsDownload(of: credentialStep, background: true, from: original, to: samePlace))
+            XCTAssertTrue(TransferRedirects.keepsDownload(of: credentialStep, background: true, from: original, to: original))
+            // Foreground sessions strip the credentials in `follow`, so the body is the right origin's.
+            XCTAssertTrue(TransferRedirects.keepsDownload(of: credentialStep, background: false, from: original, to: elsewhere))
+        }
+        // Without credentials the step keeps following redirects to a signed URL.
+        XCTAssertTrue(TransferRedirects.keepsDownload(of: noCredentials, background: true, from: original, to: elsewhere))
+    }
 }
