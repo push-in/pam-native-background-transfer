@@ -29,6 +29,13 @@
   `saveTo` stays as it was; before, it was replaced by whatever the other origin sent
   (push-in/pam-team#1250).
 
+### Fixed
+
+- `pam-native.plugin.json` declares PAM Native 1.53.1 as the minimum, like `composer.json`
+  (`^1.53.1`, needed by the Android 7.0/7.1 support). It said 1.53.0, so `pam` could accept a
+  core that Composer then refused; the README's requirements table says 1.53.1 too
+  (push-in/pam-team#1316).
+
 ### Documentation
 
 - README: the PAM Native row of the requirements table says 1.53.0 to < 2.0.0, the range of
