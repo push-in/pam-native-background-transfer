@@ -9,7 +9,7 @@
   Android. It is now encrypted with the same key as specs and checkpoints, in the transfer's working
   directory outside backups, and deleted by `forget()` and `prune()`. Records saved by 0.5.0 and older are
   rewritten without the body the first time the plugin starts, and bodies are read only when a transfer
-  is asked for (push-in/pam-team#1240).
+  is asked for.
 - A redirect to another origin (scheme, host or port) no longer carries the step's credentials:
   `Authorization`, `Proxy-Authorization`, `Cookie` and every header set from a `Secret` (vault or
   value) are dropped on the hop that leaves the step's origin. Android used to drop only
@@ -23,24 +23,22 @@
   passing silently. The redirected request has already gone out by then; the README says how to
   keep credentials off redirecting endpoints (signed-URL pattern).
 - Android no longer follows a redirect from HTTPS to plain HTTP; the step fails with the 3xx status,
-  as on iOS (push-in/pam-team#1228).
+  as on iOS.
 - iOS background session: a download step with credentials that a redirect took to another origin
   no longer writes that origin's body to `saveTo`. The step fails as above, and the file already at
-  `saveTo` stays as it was; before, it was replaced by whatever the other origin sent
-  (push-in/pam-team#1250).
+  `saveTo` stays as it was; before, it was replaced by whatever the other origin sent.
 
 ### Fixed
 
 - `pam-native.plugin.json` declares PAM Native 1.53.1 as the minimum, like `composer.json`
   (`^1.53.1`, needed by the Android 7.0/7.1 support). It said 1.53.0, so `pam` could accept a
-  core that Composer then refused; the README's requirements table says 1.53.1 too
-  (push-in/pam-team#1316).
+  core that Composer then refused; the README's requirements table says 1.53.1 too.
 
 ### Documentation
 
 - README: the PAM Native row of the requirements table says 1.53.0 to < 2.0.0, the range of
   `pam-native.plugin.json`. It said 1.0.35 to < 2.0.0, so a project on an older core read that the
-  plugin was compatible and Composer and `pam` refused it (push-in/pam-team#147).
+  plugin was compatible and Composer and `pam` refused it.
 
 ## 0.5.0 - 2026-11-18
 
