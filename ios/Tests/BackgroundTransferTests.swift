@@ -240,7 +240,7 @@ final class BackgroundTransferTests: XCTestCase {
         XCTAssertThrowsError(try TransferSpec.parse(#"{"version":1,"kind":3,"steps":[{"method":2,"url":"https://a.b/x","body":{"type":"json","value":{},"literal":["a..b"]}}]}"#))
     }
 
-    // MARK: response body at rest (board #1240)
+    // MARK: response body at rest
 
     private final class MemoryResponses: ResponseBodies {
         var bodies: [String: String] = [:]
